@@ -49,13 +49,16 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Notify Zapier Webhook (auto-post to YouTube + Instagram)
-        if: ${{ secrets.ZAPIER_WEBHOOK_URL != '' }}
         env:
           WEBHOOK_URL: ${{ secrets.ZAPIER_WEBHOOK_URL }}
           VIDEO_URL: ${{ steps.release.outputs.video_url }}
         run: |
           python - <<'EOF'
           import json, os, requests
+          url = os.environ.get("WEBHOOK_URL", "").strip()
+          if not url:
+              print("No ZAPIER_WEBHOOK_URL configured, skipping webhook.")
+              raise SystemExit(0)
           meta = json.load(open("out/meta.json", encoding="utf-8"))
           payload = {
               "video_url": os.environ["VIDEO_URL"],
@@ -65,7 +68,7 @@ jobs:
               "full_caption": meta["full_caption"],
               "date": meta["date"],
           }
-          r = requests.post(os.environ["WEBHOOK_URL"], json=payload, timeout=30)
+          r = requests.post(url, json=payload, timeout=30)
           print("Zapier webhook:", r.status_code, r.text[:200])
           r.raise_for_status()
           EOF
