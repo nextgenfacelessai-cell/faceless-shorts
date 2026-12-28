@@ -1,0 +1,79 @@
+name: Daily Faceless Horror Short
+
+on:
+  schedule:
+    # 12:30 UTC = 6:00 PM IST daily
+    - cron: '30 12 * * *'
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install FFmpeg & fonts
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core fonts-liberation
+
+      - name: Install Python dependencies
+        run: pip install -q -r requirements.txt
+
+      - name: Generate Short (1080x1920 MP4)
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/generate_short.py
+
+      - name: Upload MP4 as GitHub Release asset
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="daily-$(date -u +%Y%m%d-%H%M)"
+          TITLE=$(python -c "import json; print(json.load(open('out/meta.json'))['title'])")
+          gh release create "$TAG" out/short.mp4 --title "$TITLE" --notes "Automated daily horror Short"
+          VIDEO_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/short.mp4"
+          echo "video_url=$VIDEO_URL" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Notify Zapier Webhook (auto-post to YouTube + Instagram)
+        if: ${{ secrets.ZAPIER_WEBHOOK_URL != '' }}
+        env:
+          WEBHOOK_URL: ${{ secrets.ZAPIER_WEBHOOK_URL }}
+          VIDEO_URL: ${{ steps.release.outputs.video_url }}
+        run: |
+          python - <<'EOF'
+          import json, os, requests
+          meta = json.load(open("out/meta.json", encoding="utf-8"))
+          payload = {
+              "video_url": os.environ["VIDEO_URL"],
+              "title": meta["title"],
+              "caption": meta["caption"],
+              "hashtags": meta["hashtags"],
+              "full_caption": meta["full_caption"],
+              "date": meta["date"],
+          }
+          r = requests.post(os.environ["WEBHOOK_URL"], json=payload, timeout=30)
+          print("Zapier webhook:", r.status_code, r.text[:200])
+          r.raise_for_status()
+          EOF
+
+      - name: Commit updated story history
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add history.json
+          git diff --cached --quiet || git commit -m "chore: update story history [skip ci]"
+          git push
