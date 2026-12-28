@@ -6,10 +6,12 @@ import os
 import random
 import re
 import subprocess
+import time
 import urllib.parse
 from pathlib import Path
 
 import edge_tts
+from gtts import gTTS
 import requests
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -149,18 +151,34 @@ def get_dur(path: Path) -> float:
 async def synth_scene_voice(idx: int, text: str) -> tuple[Path, float, list[dict]]:
     mp3 = SCENES_DIR / f"s{idx:02d}.mp3"
     wav = SCENES_DIR / f"s{idx:02d}.wav"
-    comm = edge_tts.Communicate(text, VOICE, rate=RATE, pitch=PITCH)
     events = []
-    with open(mp3, "wb") as f:
-        async for chunk in comm.stream():
-            if chunk["type"] == "audio":
-                f.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                events.append({
-                    "w": chunk["text"],
-                    "s": chunk["offset"] / 1e7,
-                    "e": (chunk["offset"] + chunk["duration"]) / 1e7,
-                })
+    voices = [VOICE, "en-US-GuyNeural", "en-US-BrianNeural", "en-US-ChristopherNeural"]
+    ok = False
+    for attempt in range(4):
+        v = voices[attempt % len(voices)]
+        try:
+            events = []
+            comm = edge_tts.Communicate(text, v, rate=RATE, pitch=PITCH)
+            with open(mp3, "wb") as f:
+                async for chunk in comm.stream():
+                    if chunk["type"] == "audio":
+                        f.write(chunk["data"])
+                    elif chunk["type"] == "WordBoundary":
+                        events.append({
+                            "w": chunk["text"],
+                            "s": chunk["offset"] / 1e7,
+                            "e": (chunk["offset"] + chunk["duration"]) / 1e7,
+                        })
+            if mp3.exists() and mp3.stat().st_size > 1000:
+                ok = True
+                break
+        except Exception as e:
+            print(f"Scene {idx:02d} edge-tts attempt {attempt+1} ({v}) failed: {e}")
+            await asyncio.sleep(1.5 + attempt * 1.0)
+    if not ok:
+        print(f"Scene {idx:02d} falling back to gTTS")
+        events = []
+        gTTS(text=text, lang="en", slow=False).save(str(mp3))
     subprocess.run([
         "ffmpeg", "-y", "-i", str(mp3), "-ar", "48000", "-ac", "1", str(wav),
     ], check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -213,6 +231,7 @@ def fetch_scene_image(idx: int, prompt: str) -> Path:
                 return out
         except Exception as e:
             print(f"Scene {idx:02d} image attempt {attempt+1} failed: {e}")
+        time.sleep(2.5)
     print(f"Scene {idx:02d} using moody fallback backdrop")
     make_fallback_image(out, seed)
     return out
